@@ -39,7 +39,7 @@ pip install "lab-reader @ git+https://github.com/ondevice-med-ai/lab-reader@v0.1
 
 - Only PDFs with selectable text. Scans and photos are not read.
 - Tested on synthetic reports, mostly in English and in four layouts. Expect more errors on others.
-- Without a reviewer, sentences in the header or footer can be returned as rows.
+- Sentences in the header or footer can be returned as rows, marked for a check. A reviewer reduces them, but does not remove them all.
 - It is research software, not a medical device. A person must check the result.
 
 ## Evidence
