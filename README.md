@@ -33,6 +33,7 @@ To add a reviewer, use the mode `"on_demand"`, the text from `review_prompt()` a
 
 - Only PDFs with selectable text. Scans and photos are not read.
 - Tested on synthetic reports, mostly in English and in four layouts. Expect more errors on others.
+- Without a reviewer, sentences in the header or footer can be returned as rows.
 - It is research software, not a medical device. A person must check the result.
 
 ## Evidence
