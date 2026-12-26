@@ -2,7 +2,7 @@
 
 Reads the results printed in a PDF laboratory report and says which rows need a check. It works on the device, and it never interprets or corrects a value.
 
-It is part of [OnDevice Med AI](https://github.com/ondevice-med-ai). The app and the benchmark install the same version, so what is measured is what people use.
+It is part of [OnDevice Med AI](https://github.com/ondevice-med-ai). The app installs this package directly, and [`bench-lab-reports`](https://github.com/ondevice-med-ai/bench-lab-reports) will measure the same code. It does not recognise which test a name refers to: that is the task of [`lab-normaliser`](https://github.com/ondevice-med-ai/lab-normaliser).
 
 ## What it does
 
@@ -29,6 +29,12 @@ output, trace, timings = run_document(
 
 To add a reviewer, use the mode `"on_demand"`, the text from `review_prompt()` and a function that receives the messages and returns `status`, `finish_reason` and `raw_output`. The model must answer in the format of `load_schema("d-delta-1")`.
 
+## Install
+
+```sh
+pip install "lab-reader @ git+https://github.com/ondevice-med-ai/lab-reader@v0.1.0"
+```
+
 ## Limits
 
 - Only PDFs with selectable text. Scans and photos are not read.
@@ -40,4 +46,18 @@ To add a reviewer, use the mode `"on_demand"`, the text from `review_prompt()` a
 
 The method was measured in [EXP-001](https://github.com/ondevice-med-ai/bench-lab-reports/blob/7575555834165d964a7c73de9722f77cab7280c0/experiments/EXP-001/reports/2026-12-12_exp001-hybrid-fresh/analysis.md), before it became a package. The [design document](https://github.com/ondevice-med-ai/bench-lab-reports/blob/7575555834165d964a7c73de9722f77cab7280c0/experiments/EXP-001/D-DESIGN.md) explains each step.
 
-Code is under [Apache-2.0](LICENSE).
+## Contribute
+
+- **Found a report that is read badly?** Open an issue with a synthetic example that shows the same problem, or describe the layout in words. Never attach or copy a real report.
+- **With code:** open an issue first for a large change. Add a test that fails without your change, then run `python -m pytest tests`. Coding agents start from [AGENTS.md](AGENTS.md).
+- **To compare another method or model:** go to [`bench-lab-reports`](https://github.com/ondevice-med-ai/bench-lab-reports#contribute).
+
+A merge does not change the app: it installs one exact version, chosen by the maintainer.
+
+## Contact
+
+Questions or ideas: [matteo.lai.97@gmail.com](mailto:matteo.lai.97@gmail.com). For errors and proposals, please open an issue, so that others can see it. **Never send patient data**, by email or in an issue.
+
+---
+
+Code is under [Apache-2.0](LICENSE). The shared [rules](https://github.com/ondevice-med-ai/methodology/blob/main/RULES.md) apply.
