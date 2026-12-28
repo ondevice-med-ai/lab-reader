@@ -39,7 +39,7 @@ class GeoRow:
     """One row as classified by the reader. Field strings are exactly as printed (no normalisation)."""
 
     row_id: str                  # "r{n}", 1-based, document order
-    row_type: str                # "analyte" | "header" | "section_title" | "footer" | "noise"
+    row_type: str                # "analyte" | "header" | "section_title" | "footer" | "noise"; later "running_text"
     analyte: str | None
     value: str | None
     unit: str | None

@@ -168,7 +168,8 @@ def run_checks(doc: GeoDocument, rows: list[CandidateRow], theta: float = DEFAUL
     # S7: coverage of the table region
     pos = {ln.line_id: i for i, ln in enumerate(doc.lines)}
     covered = {lid for r in rows for lid in r.line_ids}
-    structural = {lid for gr in doc.rows if gr.row_type in ("header", "section_title") for lid in gr.line_ids}
+    structural = {lid for gr in doc.rows if gr.row_type in ("header", "section_title", "running_text")
+                  for lid in gr.line_ids}
     row_of_line = {lid: r.row_id for r in rows for lid in r.line_ids}
     by_page: dict[int, list[int]] = {}
     for r in rows:

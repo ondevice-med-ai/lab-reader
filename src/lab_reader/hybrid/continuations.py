@@ -68,7 +68,7 @@ def attach_wrapped_ranges(doc: GeoDocument, rows: list[CandidateRow]) -> tuple[l
     """Require a repeated local pattern and preserve source line ownership for downstream verification."""
     single = {r.line_ids[0]: r for r in rows if len(r.line_ids) == 1}
     multiple = {lid for r in rows if len(r.line_ids) > 1 for lid in r.line_ids}
-    structural = multiple | {lid for r in doc.rows if r.row_type in {"header", "section_title"}
+    structural = multiple | {lid for r in doc.rows if r.row_type in {"header", "section_title", "running_text"}
                              for lid in r.line_ids}
     historical = {lid for r in doc.rows if r.extra.get("historical") for lid in r.line_ids}
     possible = []
