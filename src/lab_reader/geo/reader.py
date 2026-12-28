@@ -23,9 +23,10 @@ from pathlib import Path
 import pypdfium2 as pdfium
 
 from . import lexicon
+from .scan import SCAN_ID, Ocr, PageInfo, classify, scan_page
 from .types import READER_ID, GeoDocument, GeoLine, GeoRow, GeoWord
 
-READER_VERSION = "1.3.0"   # 1.3.0: a comparator printed before the value is kept, row numbers are skipped
+READER_VERSION = "1.4.0"   # 1.4.0: scanned pages can be read with an OCR; native pages are read as in 1.3.0
 
 _DEFAULT_Y_TOLERANCE = 5
 _REF_PAGE_WIDTH = 595.0          # A4 portrait, points: reference for the scaled constants below
@@ -55,6 +56,8 @@ class _Word:
     x1: float
     y1: float
     text: str
+    box: tuple[float, float, float, float] | None = None      # scanned pages only, see GeoWord
+    score: float | None = None
 
 
 @dataclass
@@ -548,21 +551,39 @@ def _retitle(rows: list[list[_Word]], parsed: list[_Parsed], layout: _Layout | N
 
 # --------------------------------------------------------------------------- public API
 
-def read_pdf(path: Path, y_tolerance: int = _DEFAULT_Y_TOLERANCE) -> GeoDocument:
+def read_pdf(path: Path, y_tolerance: int = _DEFAULT_Y_TOLERANCE, ocr: Ocr | None = None) -> GeoDocument:
+    """Lines and rows of the PDF. With ``ocr``, the scanned pages are read too; without it, only the text layer."""
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(path)
     doc = pdfium.PdfDocument(str(path))
     try:
         pages = []
+        infos: list[PageInfo] = []
         for i in range(len(doc)):
             page = doc[i]
-            geo = _Geometry.for_width(page.get_width())
-            pages.append((geo, _cluster_lines(_page_words(page), y_tolerance)))
+            info = classify(page, i + 1) if ocr is not None else PageInfo(i + 1, "native")
+            if info.source == "ocr":
+                scan = scan_page(page, info, ocr)
+                width = scan.width
+                words = [_Word(*w.place, w.text, w.box, w.score) for w in scan.words]
+            else:
+                width = page.get_width()
+                words = _page_words(page)
+            infos.append(info)
+            pages.append((_Geometry.for_width(width), _cluster_lines(words, y_tolerance)))
             page.close()
     finally:
         doc.close()
+    result = _read_pages(pages)
+    if ocr is not None:
+        result.pages = infos
+        result.diagnostics["scan"] = {"scan_id": SCAN_ID, "pages": [p.to_dict() for p in infos]}
+    return result
 
+
+def _read_pages(pages: list[tuple[_Geometry, list[list[_Word]]]]) -> GeoDocument:
+    """Columns and rows from the text lines of every page, wherever the words come from."""
     page_bands: list[list[_Band]] = []
     inherited: list[_Band] = []
     last_width = None
@@ -606,7 +627,7 @@ def read_pdf(path: Path, y_tolerance: int = _DEFAULT_Y_TOLERANCE) -> GeoDocument
         _retitle(rows, parsed, layout, geo)
         for li, row in enumerate(rows):
             line_id = f"p{pno}-l{li}"
-            gw = [GeoWord(w.text, w.x0, w.y0, w.x1, w.y1) for w in row]
+            gw = [GeoWord(w.text, w.x0, w.y0, w.x1, w.y1, w.box, w.score) for w in row]
             lines.append(GeoLine(line_id=line_id, page=pno, y=(min(w.y0 for w in row) + max(w.y1 for w in row)) / 2,
                                  words=gw, text=" ".join(w.text for w in row), layout_text=_layout_text(row)))
             p = parsed[li]
