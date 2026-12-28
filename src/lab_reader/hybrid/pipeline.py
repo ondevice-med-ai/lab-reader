@@ -1,4 +1,5 @@
-"""Pipeline D for one native PDF: reader -> mapper -> checks -> route -> (refiner) -> merge -> extraction-1.
+"""Pipeline D for one native PDF:
+reader -> mapper -> running text -> checks -> route -> (refiner) -> merge -> extraction-1.
 
 ``refiner`` is a callable ``messages -> response dict`` (the runner's persisted request), or None for C-geo.
 Everything except the refiner call is deterministic.
@@ -19,6 +20,7 @@ from .mapper import map_document, to_result
 from .merge import MERGE_ID, merge, outcome_dict
 from .refine import REFINE_ID, build_messages, parse_edits, render_input
 from .route import ROUTE_ID, decide
+from .running_text import RUNNING_TEXT_ID, set_aside
 
 D_TRACE_VERSION = "d-trace-1"
 
@@ -41,7 +43,7 @@ def run_document(pdf: Path, mode: str, prompt: str | None, refiner: Callable[[li
     with reader_lock if reader_lock is not None else nullcontext():
         doc = read_pdf(pdf)
     t_read = time.perf_counter()
-    rows = map_document(doc)
+    doc, rows, aside = set_aside(doc, map_document(doc))
     attachments = []
     if wrapped_ranges:
         rows, attachments = attach_wrapped_ranges(doc, rows)
@@ -50,10 +52,11 @@ def run_document(pdf: Path, mode: str, prompt: str | None, refiner: Callable[[li
     t_checks = time.perf_counter()
 
     trace: dict = {"trace_version": D_TRACE_VERSION, "route_id": ROUTE_ID, "refine_id": REFINE_ID,
-                   "merge_id": MERGE_ID, "mode": mode, "theta": theta,
+                   "merge_id": MERGE_ID, "running_text_id": RUNNING_TEXT_ID, "mode": mode, "theta": theta,
                    "reader": {"reader_id": doc.reader_id, "reader_version": doc.reader_version,
                               "n_pages": doc.n_pages, "n_lines": len(doc.lines),
                               "has_text_layer": doc.has_text_layer, "diagnostics": doc.diagnostics},
+                   "set_aside": aside,
                    "candidates": [asdict(r) for r in rows],
                    "signals": {rid: [asdict(s) for s in sig] for rid, sig in row_sig.items() if sig},
                    "extra_signals": [asdict(s) for s in extra],

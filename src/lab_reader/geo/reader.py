@@ -25,7 +25,7 @@ import pypdfium2 as pdfium
 from . import lexicon
 from .types import READER_ID, GeoDocument, GeoLine, GeoRow, GeoWord
 
-READER_VERSION = "1.2.0"   # 1.2.0: historical bands end at the next table header, positions recorded
+READER_VERSION = "1.3.0"   # 1.3.0: a comparator printed before the value is kept, row numbers are skipped
 
 _DEFAULT_Y_TOLERANCE = 5
 _REF_PAGE_WIDTH = 595.0          # A4 portrait, points: reference for the scaled constants below
@@ -45,6 +45,7 @@ _SMALL_TEXT_RATIO = 0.90        # all-caps lines printed smaller than the result
 _SERVICE_MARKER_RE = re.compile(r"\[\d{1,2}\]")      # bracketed reference marks printed before a name
 _FLAG_CHARS = frozenset("><⇑⇓↑↓▲▼≤≥")
 _DASH_CHARS = frozenset("-–−")
+_COMPARATORS = frozenset({"<", ">", "≤", "≥", "<=", ">="})
 
 
 @dataclass(frozen=True)
@@ -418,6 +419,10 @@ def _analyte_name(words: list[_Word], vi: int | None, layout: _Layout | None) ->
     if layout is not None and layout.analyte_col is not None and vi is not None:
         cut = (layout.analyte_col.x_max + layout.value_col.x_min) / 2
         name_words = [w for w in name_words if w.x0 < cut]
+        # A row number or code printed in its own column, left of the names, is not part of the name.
+        while len(name_words) > 1 and _is_numeric(name_words[0].text) \
+                and name_words[0].x1 < layout.analyte_col.x_min and name_words[1].x0 >= layout.analyte_col.x_min:
+            name_words = name_words[1:]
     analyte = " ".join(w.text for w in name_words).strip() or None
     if not analyte:
         return None, []
@@ -427,6 +432,15 @@ def _analyte_name(words: list[_Word], vi: int | None, layout: _Layout | None) ->
     if layout is not None and layout.analyte_col is not None and not layout.analyte_col.contains(name_words[0].x0):
         return None, []
     return analyte, name_words
+
+
+def _printed_value(words: list[_Word], vi: int) -> str:
+    """The value with the comparator printed right before it: "< 0.6" is not the same result as "0.6"."""
+    value = words[vi]
+    if vi > 0 and words[vi - 1].text.strip() in _COMPARATORS and _is_value_candidate(value.text) \
+            and value.x0 - words[vi - 1].x1 <= _WORD_GAP_FACTOR * (value.y1 - value.y0):
+        return f"{words[vi - 1].text.strip()} {value.text}"
+    return value.text
 
 
 def _row_type(analyte: str, value_text: str | None, vi: int | None, y0: float) -> str | None:
@@ -489,8 +503,8 @@ def _infer_fields(words: list[_Word], layout: _Layout | None, extra: float) -> _
                 collecting = False
                 range_tokens.append(w.text)
     unit = " ".join(unit_tokens) or None
-    return _Parsed("analyte", analyte=analyte, value=value_text + (f" {flag}" if flag else ""), unit=unit,
-                   range=" ".join(range_tokens) or None,
+    return _Parsed("analyte", analyte=analyte, value=_printed_value(words, vi) + (f" {flag}" if flag else ""),
+                   unit=unit, range=" ".join(range_tokens) or None,
                    confidence=_confidence(value_text, unit, layout.low_confidence if layout else False, fallback),
                    uncertain=fallback)
 
