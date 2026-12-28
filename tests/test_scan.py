@@ -10,7 +10,7 @@ from PIL import Image, ImageDraw
 
 import lab_reader
 from lab_reader import OcrPiece, OcrWord
-from lab_reader.geo.scan import classify, skew_degrees
+from lab_reader.geo.scan import baseline_degrees, classify, skew_degrees
 from lab_reader.hybrid.scan_checks import run_scan_checks
 
 SIZE = (1654, 2339)              # A4 at 200 dpi
@@ -172,6 +172,8 @@ def test_the_reviewer_is_not_asked_about_a_scan(tmp_path):
     (("Glucose", "95", "mgdL", "70 - 110"), "S9_unit"),
     (("Hematocrit", "41.0", "", "38.0 - 52.0"), "S9_unit"),
     (("TSH", "2,08", "µUl/mL", "0,40 - 4,00"), "S9_unit"),
+    (("Platelets", "250", "n°%µL", "150 - 400"), "S9_unit"),
+    (("Ferritin", "4.10↓", "ng/mL", "5.00 - 9.00"), "S9_flag"),
 ])
 def test_suspicious_rows_are_marked(tmp_path, cells, code):
     output, trace = run(scan(tmp_path / "a.pdf"), lambda image: pieces([*ROWS, cells]))
@@ -205,3 +207,13 @@ def test_native_page_with_a_logo_stays_native(tmp_path):
 
 def test_skew_of_a_straight_page_is_zero():
     assert skew_degrees([(x, y) for y in range(100, 600, 20) for x in (40, 200, 300)]) == 0
+
+
+def test_a_column_is_not_moved_to_the_next_row():
+    """Two columns with even rows also line up at an angle that joins each name to the value below."""
+    slope = math.tan(math.radians(1))
+    names = [OcrPiece(0.99, [(40, y), (120, y + 80 * slope), (120, y + 8 + 80 * slope), (40, y + 8)], []) for y in range(100, 600, 14)]
+    centres = [(80, y + 40 * slope) for y in range(100, 600, 14)] + [(300, y + 260 * slope) for y in range(86, 614, 14)]
+    around = baseline_degrees(names)
+    assert around == pytest.approx(1, abs=0.01)
+    assert skew_degrees(centres, around) == pytest.approx(1, abs=0.2)

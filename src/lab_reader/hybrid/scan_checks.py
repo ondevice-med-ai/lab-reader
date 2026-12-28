@@ -74,6 +74,10 @@ def _row_signals(row: CandidateRow, doc: GeoDocument, prints_flags: bool) -> lis
         out.append((S9_UNIT, "slash"))
     elif "Ul" in unit:           # "UI" read with a small L
         out.append((S9_UNIT, "letter"))
+    elif re.search(r"%[^\W\d_]", row.unit or ""):          # "n°/µL" read as "n°%µL"
+        out.append((S9_UNIT, "percent"))
+    if re.search(r"[↑↓⇑⇓▲▼]", row.value or ""):              # an arrow stuck to the number is a flag
+        out.append((S9_FLAG, "stuck_to_value"))
     values = _numbers(row.value)
     if len(values) != 1:
         return out

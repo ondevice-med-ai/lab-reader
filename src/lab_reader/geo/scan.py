@@ -29,6 +29,7 @@ _MIN_IMAGE_SHARE = 0.5           # an image covering this share of the page is t
 _MIN_VISIBLE_CHARS = 200         # less printed text than this on such a page is a stamp or a footer
 _TEXT_HEIGHT = 0.7               # OCR boxes are drawn wider than the text they hold
 _MAX_SKEW_DEG = 8
+_SKEW_SEARCH_DEG = 1.0        # around the angle of the text
 _TURNED_SHARE = 0.5              # share of pieces taller than wide on a page turned by 90 degrees
 _UPRIGHT_SCORE = 0.85            # below this mean score, the page is also tried upside down
 
@@ -131,8 +132,24 @@ def classify(page: pdfium.PdfPage, number: int) -> PageInfo:
 
 # --------------------------------------------------------------------------- turned and tilted pages
 
-def skew_degrees(centres: list[tuple[float, float]]) -> float:
-    """The angle that puts the centres of the text on the fewest, fullest horizontal lines."""
+def baseline_degrees(pieces: list[OcrPiece]) -> float:
+    """The middle angle of the text itself, by length. Rough, but it never confuses one row with the next."""
+    angles = []
+    for (ax, ay), (bx, by), (cx, cy), (dx, dy) in (p.quad for p in pieces):
+        length = math.dist((ax, ay), (bx, by))
+        if length > 4 * math.dist((ax, ay), (dx, dy)):
+            angles.append((math.degrees(math.atan2(by - ay + cy - dy, bx - ax + cx - dx)), length))
+    half = sum(length for _, length in angles) / 2
+    for angle, length in sorted(angles):
+        half -= length
+        if half <= 0:
+            return max(-_MAX_SKEW_DEG, min(_MAX_SKEW_DEG, angle))
+    return 0.0
+
+
+def skew_degrees(centres: list[tuple[float, float]], around: float = 0.0) -> float:
+    """The angle that puts the centres of the text on the fewest, fullest horizontal lines. It is searched close to the
+    angle of the text: farther away, a whole column can line up with the row above or below."""
     def fullness(degrees: float) -> float:
         a = math.radians(degrees)
         lines: Counter[int] = Counter()
@@ -144,9 +161,9 @@ def skew_degrees(centres: list[tuple[float, float]]) -> float:
         return sum(n * n for n in lines.values())
 
     if len(centres) < 3:
-        return 0.0
-    best = max((q / 4 for q in range(-4 * _MAX_SKEW_DEG, 4 * _MAX_SKEW_DEG + 1)), key=lambda d: (fullness(d), -abs(d)))
-    return max((best + k / 20 for k in range(-6, 7)), key=lambda d: (fullness(d), -abs(d)))
+        return around
+    steps = range(-round(_SKEW_SEARCH_DEG * 20), round(_SKEW_SEARCH_DEG * 20) + 1)
+    return max((around + k / 20 for k in steps), key=lambda d: (fullness(d), -abs(d - around)))
 
 
 def _mean_score(pieces: list[OcrPiece]) -> float:
@@ -201,7 +218,7 @@ def scan_page(page: pdfium.PdfPage, info: PageInfo, ocr: Ocr) -> ScanPage:
         page_height = page.get_height()
         upright_width = image.height if info.turned in (90, 270) else image.width
         centres = [(sum(x for x, _ in p.quad) / 4 / scale, sum(y for _, y in p.quad) / 4 / scale) for p in pieces]
-        info.skew = round(skew_degrees(centres), 2)
+        info.skew = round(skew_degrees(centres, baseline_degrees(pieces)), 2)
         cos, sin = math.cos(math.radians(info.skew)), math.sin(math.radians(info.skew))
 
         def straight(x: float, y: float) -> tuple[float, float]:
