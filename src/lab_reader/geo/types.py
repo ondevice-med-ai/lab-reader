@@ -9,6 +9,10 @@ stages can check each field against the printed text.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .scan import PageInfo
 
 READER_ID = "geo-reader-1"
 
@@ -20,6 +24,9 @@ class GeoWord:
     y0: float
     x1: float
     y1: float
+    # Scanned pages only: the place on the page as printed (the fields above are straightened), and the OCR score.
+    box: tuple[float, float, float, float] | None = None
+    score: float | None = None
 
 
 @dataclass
@@ -60,6 +67,7 @@ class GeoDocument:
     rows: list[GeoRow]
     has_text_layer: bool
     diagnostics: dict = field(default_factory=dict)
+    pages: list[PageInfo] = field(default_factory=list)      # filled only when an OCR is given
 
     def line(self, line_id: str) -> GeoLine | None:
         for ln in self.lines:

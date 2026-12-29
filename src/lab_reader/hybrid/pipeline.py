@@ -14,6 +14,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from ..geo import read_pdf
+from ..geo.scan import Ocr
 from .checks import DEFAULT_THETA, run_checks
 from .continuations import PREFACE_TIMESTAMP, attach_wrapped_ranges, preface_timestamps
 from .mapper import map_document, to_result
@@ -21,6 +22,7 @@ from .merge import MERGE_ID, merge, outcome_dict
 from .refine import REFINE_ID, build_messages, parse_edits, render_input
 from .route import ROUTE_ID, decide
 from .running_text import RUNNING_TEXT_ID, set_aside
+from .scan_checks import SCAN_CHECKS_ID, run_scan_checks, scan_evidence
 
 D_TRACE_VERSION = "d-trace-1"
 
@@ -33,21 +35,31 @@ def empty_output() -> dict:
 def run_document(pdf: Path, mode: str, prompt: str | None, refiner: Callable[[list[dict]], dict] | None,
                  theta: float = DEFAULT_THETA, *, wrapped_ranges: bool = False,
                  reader_lock: AbstractContextManager | None = None,
-                 row_provenance: bool = False) -> tuple[dict, dict, dict]:
+                 row_provenance: bool = False, ocr: Ocr | None = None) -> tuple[dict, dict, dict]:
     """Return (extraction-1 output, D trace, timings).
 
     ``row_provenance`` adds ``trace["output_rows"]``: the row id and text-line ids of every output row, in the order
     of ``output["results"]`` (repaired and added rows included). Off by default, so existing traces are unchanged.
+
+    ``ocr`` reads the scanned pages (see :mod:`lab_reader.geo.scan`). Their rows get extra checks, and
+    ``trace["scan"]`` says for every field what the OCR read and where. A document with scanned pages is not sent to
+    the refiner: it sees only text, so it cannot tell a misread character from a printed one.
     """
     t0 = time.perf_counter()
     with reader_lock if reader_lock is not None else nullcontext():
-        doc = read_pdf(pdf)
+        doc = read_pdf(pdf) if ocr is None else read_pdf(pdf, ocr=ocr)
     t_read = time.perf_counter()
     doc, rows, aside = set_aside(doc, map_document(doc))
     attachments = []
     if wrapped_ranges:
         rows, attachments = attach_wrapped_ranges(doc, rows)
     row_sig, extra = run_checks(doc, rows, theta)
+    scanned = any(p.source == "ocr" for p in doc.pages)
+    if scanned:
+        for row_id, signals in run_scan_checks(doc, rows, doc.pages).items():
+            row_sig[row_id].extend(signals)
+        if any(p.n_words for p in doc.pages):         # a page with only a drawing does not stop the reviewer
+            mode = "none"
     decision = decide(mode, rows, row_sig, extra, doc)
     t_checks = time.perf_counter()
 
@@ -95,6 +107,9 @@ def run_document(pdf: Path, mode: str, prompt: str | None, refiner: Callable[[li
         ]
     t_merge = time.perf_counter()
     trace["rejected_edits"] = rejected
+    if scanned:
+        trace["scan"] = {"checks_id": SCAN_CHECKS_ID, "pages": [p.to_dict() for p in doc.pages],
+                         "fields": scan_evidence(doc, out_rows, doc.pages)}
     if row_provenance:
         trace["output_rows"] = [{"row_id": r.row_id, "line_ids": list(r.line_ids)} for r in out_rows]
     trace["outcomes"] = [outcome_dict(o) for o in outcomes]

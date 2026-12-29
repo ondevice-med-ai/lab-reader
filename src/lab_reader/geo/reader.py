@@ -23,9 +23,10 @@ from pathlib import Path
 import pypdfium2 as pdfium
 
 from . import lexicon
+from .scan import SCAN_ID, Ocr, PageInfo, classify, scan_page
 from .types import READER_ID, GeoDocument, GeoLine, GeoRow, GeoWord
 
-READER_VERSION = "1.3.0"   # 1.3.0: a comparator printed before the value is kept, row numbers are skipped
+READER_VERSION = "1.4.0"   # 1.4.0: scanned pages can be read with an OCR; native pages are read as in 1.3.0
 
 _DEFAULT_Y_TOLERANCE = 5
 _REF_PAGE_WIDTH = 595.0          # A4 portrait, points: reference for the scaled constants below
@@ -55,6 +56,8 @@ class _Word:
     x1: float
     y1: float
     text: str
+    box: tuple[float, float, float, float] | None = None      # scanned pages only, see GeoWord
+    score: float | None = None
 
 
 @dataclass
@@ -548,25 +551,44 @@ def _retitle(rows: list[list[_Word]], parsed: list[_Parsed], layout: _Layout | N
 
 # --------------------------------------------------------------------------- public API
 
-def read_pdf(path: Path, y_tolerance: int = _DEFAULT_Y_TOLERANCE) -> GeoDocument:
+def read_pdf(path: Path, y_tolerance: int = _DEFAULT_Y_TOLERANCE, ocr: Ocr | None = None) -> GeoDocument:
+    """Lines and rows of the PDF. With ``ocr``, the scanned pages are read too; without it, only the text layer."""
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(path)
     doc = pdfium.PdfDocument(str(path))
     try:
         pages = []
+        infos: list[PageInfo] = []
         for i in range(len(doc)):
             page = doc[i]
-            geo = _Geometry.for_width(page.get_width())
-            pages.append((geo, _cluster_lines(_page_words(page), y_tolerance)))
+            info = classify(page, i + 1) if ocr is not None else PageInfo(i + 1, "native")
+            if info.source == "ocr":
+                scan = scan_page(page, info, ocr)
+                width = scan.width
+                words = [_Word(*w.place, w.text, w.box, w.score) for w in scan.words]
+            else:
+                width = page.get_width()
+                words = _page_words(page)
+            infos.append(info)
+            pages.append((_Geometry.for_width(width), _cluster_lines(words, y_tolerance)))
             page.close()
     finally:
         doc.close()
+    result = _read_pages(pages, [p.source == "ocr" for p in infos])
+    if ocr is not None:
+        result.pages = infos
+        result.diagnostics["scan"] = {"scan_id": SCAN_ID, "pages": [p.to_dict() for p in infos]}
+    return result
 
+
+def _read_pages(pages: list[tuple[_Geometry, list[list[_Word]]]], scanned: list[bool]) -> GeoDocument:
+    """Columns and rows from the text lines of every page. Scanned pages learn from the native ones, never the
+    opposite: a native page is read as if the scanned pages were not there."""
     page_bands: list[list[_Band]] = []
-    inherited: list[_Band] = []
-    last_width = None
-    for geo, rows in pages:
+    tables: dict[bool, tuple[list[_Band], float | None]] = {}      # last table and page width, by kind of page
+    for (geo, rows), scan in zip(pages, scanned, strict=True):
+        inherited, last_width = tables.get(scan, ([], None))
         own = _historical_bands(rows)
         # rows above the first header of the page continue the table of the previous page (same width only);
         # the bands of the last table of the page carry over to the next page
@@ -577,22 +599,25 @@ def read_pdf(path: Path, y_tolerance: int = _DEFAULT_Y_TOLERANCE) -> GeoDocument
             inherited = [(y, lo, hi) for y, lo, hi in own if y == top and lo <= hi]
         elif not carried:
             inherited = []
-        last_width = geo.width
+        tables[scan] = (inherited, geo.width)
 
-    reliable = []
-    for (geo, rows), bands in zip(pages, page_bands, strict=True):
+    reliable: list[tuple[bool, tuple[float, float]]] = []
+    for (geo, rows), bands, scan in zip(pages, page_bands, scanned, strict=True):
         lay = _detect_columns(rows, geo, bands=bands)
         if lay is not None and lay.value_col.confidence >= _CONFIDENCE_THRESHOLD:
-            reliable.append((lay.value_col.x_min, lay.value_col.x_max))
-    prior = _median_col(reliable) if reliable else None
+            reliable.append((scan, (lay.value_col.x_min, lay.value_col.x_max)))
+
+    def prior_for(scan: bool) -> tuple[float, float] | None:
+        known = [col for from_scan, col in reliable if scan or not from_scan]
+        return _median_col(known) if known else None
 
     lines: list[GeoLine] = []
     out_rows: list[GeoRow] = []
-    seen: list[tuple[float, float]] = []
+    seen: dict[bool, list[tuple[float, float]]] = {False: [], True: []}
     layouts = []
-    for pno, (geo, rows) in enumerate(pages, start=1):
+    for pno, ((geo, rows), scan) in enumerate(zip(pages, scanned, strict=True), start=1):
         bands = page_bands[pno - 1]
-        layout, extra = _resolve_layout(rows, geo, prior, seen, bands)
+        layout, extra = _resolve_layout(rows, geo, prior_for(scan), seen[scan], bands)
         layouts.append({"page": pno, "value_col": [layout.value_col.x_min, layout.value_col.x_max] if layout else None,
                         "analyte_col": [layout.analyte_col.x_min, layout.analyte_col.x_max]
                         if layout and layout.analyte_col else None,
@@ -606,7 +631,7 @@ def read_pdf(path: Path, y_tolerance: int = _DEFAULT_Y_TOLERANCE) -> GeoDocument
         _retitle(rows, parsed, layout, geo)
         for li, row in enumerate(rows):
             line_id = f"p{pno}-l{li}"
-            gw = [GeoWord(w.text, w.x0, w.y0, w.x1, w.y1) for w in row]
+            gw = [GeoWord(w.text, w.x0, w.y0, w.x1, w.y1, w.box, w.score) for w in row]
             lines.append(GeoLine(line_id=line_id, page=pno, y=(min(w.y0 for w in row) + max(w.y1 for w in row)) / 2,
                                  words=gw, text=" ".join(w.text for w in row), layout_text=_layout_text(row)))
             p = parsed[li]
@@ -614,6 +639,7 @@ def read_pdf(path: Path, y_tolerance: int = _DEFAULT_Y_TOLERANCE) -> GeoDocument
                                    value=p.value, unit=p.unit, reference_range=p.range, confidence=p.confidence,
                                    uncertain=p.uncertain, line_ids=[line_id], emitted=p.row_type == "analyte",
                                    extra={"historical": p.historical} if p.historical else {}))
+    prior = prior_for(any(scanned))
     return GeoDocument(reader_id=READER_ID, reader_version=READER_VERSION, n_pages=len(pages), lines=lines,
                        rows=out_rows, has_text_layer=any(rows for _, rows in pages),
                        diagnostics={"layouts": layouts, "value_prior": list(prior) if prior else None})
