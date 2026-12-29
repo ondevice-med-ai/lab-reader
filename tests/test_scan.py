@@ -176,6 +176,8 @@ def test_the_reviewer_is_not_asked_about_a_scan(tmp_path):
     (("TSH", "2,08", "µUl/mL", "0,40 - 4,00"), "S9_unit"),
     (("Platelets", "250", "n°%µL", "150 - 400"), "S9_unit"),
     (("Ferritin", "4.10↓", "ng/mL", "5.00 - 9.00"), "S9_flag"),
+    (("Calcium", "9.4.2", "mg/dL", "8.6 - 10.2"), "S4_value_shape"),
+    (("Calcium", "11,9H", "mg/dL", "8,6 - 10,2"), "S4_value_shape"),
 ])
 def test_suspicious_rows_are_marked(tmp_path, cells, code):
     output, trace = run(scan(tmp_path / "a.pdf"), lambda image: pieces([*ROWS, cells]))
@@ -219,6 +221,75 @@ def test_a_column_is_not_moved_to_the_next_row():
     around = baseline_degrees(names)
     assert around == pytest.approx(1, abs=0.01)
     assert skew_degrees(centres, around) == pytest.approx(1, abs=0.2)
+
+
+def test_a_weak_comparison_sign_marks_the_row(tmp_path):
+    found = pieces(ROWS + [("Ferritin", "20", "ng/mL", "> 30")])
+    sign = found[-1].words[0]
+    found[-1].words[0] = OcrWord(sign.text, 0.45, sign.quad)
+    _, trace = run(scan(tmp_path / "a.pdf"), lambda image: found)
+    assert "S9_low_confidence" in {s["code"] for s in trace["signals"]["r5"]}
+
+
+def test_negative_values_are_compared_with_their_sign(tmp_path):
+    rows = ROWS + [("Base excess", "-3,0", "mmol/L", "-5,0 - 5,0")]
+    _, trace = run(scan(tmp_path / "a.pdf"), lambda image: pieces(rows))
+    assert not trace["signals"].get("r5")
+
+
+@pytest.mark.parametrize("degrees", [-7, 7])
+def test_a_strongly_tilted_page_keeps_every_row(tmp_path, degrees):
+    a, (cx, cy) = math.radians(degrees), (SIZE[0] / 2, SIZE[1] / 2)
+
+    def around_centre(x, y):
+        x, y = x - cx, y - 250 - cy                 # the table starts near the top edge
+        return cx + x * math.cos(a) - y * math.sin(a), cy + x * math.sin(a) + y * math.cos(a)
+
+    rows = ROWS * 2
+    output, _ = run(scan(tmp_path / "a.pdf"), lambda image: pieces(rows, place=around_centre))
+    assert [r["value"] for r in output["results"]] == [r[1] for r in rows]
+
+
+def test_results_printed_over_a_letterhead_stay_native(tmp_path):
+    path = add_text(scan(tmp_path / "a.pdf"), ROWS, hidden=False)
+    output, _ = run(path, lambda image: [])
+    assert [r["value"] for r in output["results"]] == [r[1] for r in ROWS]
+
+
+def test_scanner_text_is_not_used_when_the_page_prints_a_long_note(tmp_path):
+    path = add_text(scan(tmp_path / "a.pdf"), [("Glucosio", "9999", "mg/dL", "70 - 110")] * 3, hidden=True)
+    add_text(path, [("a certified copy of the original document",)] * 8, hidden=False)
+    output, trace = run(path, lambda image: pieces())
+    assert trace["scan"]["pages"][0]["hidden_text"]
+    assert [r["value"] for r in output["results"]] == [r[1] for r in ROWS]
+
+
+def test_native_pages_do_not_learn_from_scanned_ones(tmp_path):
+    path = add_text(scan(tmp_path / "a.pdf"), ROWS, hidden=False, new_page=True)
+    moved = [OcrPiece(p.score, [(x + 250, y) for x, y in p.quad],
+                      [OcrWord(w.text, w.score, [(x + 250, y) for x, y in w.quad]) for w in p.words]) for p in pieces()]
+    both, alone = lab_reader.read_pdf(path, ocr=lambda image: moved), lab_reader.read_pdf(path)
+    assert both.diagnostics["layouts"][1] == alone.diagnostics["layouts"][1]
+
+
+def test_a_page_with_only_a_drawing_does_not_stop_the_reviewer(tmp_path):
+    path = add_text(scan(tmp_path / "a.pdf"), ROWS, hidden=False, new_page=True)
+    _, trace, _ = lab_reader.run_document(path, "on_demand", None, None,
+                                          row_provenance=True, ocr=lambda image: [])
+    assert trace["mode"] == "on_demand"
+
+
+def test_an_unreadable_first_try_is_turned(tmp_path):
+    def ocr(image):
+        return [] if image.width < image.height else upright_corners(pieces())
+    assert run(scan(tmp_path / "a.pdf"), ocr)[1]["scan"]["pages"][0]["turned"] in (90, 270)
+
+
+def test_the_weaker_side_decides_the_resolution(tmp_path):
+    image = Image.new("L", (827, 3508), 255)         # A4 at 100 x 300 dpi
+    ImageDraw.Draw(image).rectangle((50, 50, 400, 55), fill=0)
+    image.save(tmp_path / "a.pdf", "PDF", dpi=(100, 300))
+    assert classify(pdfium.PdfDocument(tmp_path / "a.pdf")[0], 1).low_resolution
 
 
 @pytest.mark.skipif(not lab_reader.ocr_available(), reason="needs the optional extra 'scan'")

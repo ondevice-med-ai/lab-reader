@@ -15,6 +15,7 @@ from . import spans
 from .types import FIELDS, CandidateRow, Signal
 
 SCAN_CHECKS_ID = "scan-checks-1"
+S4_VALUE_SHAPE = "S4_value_shape"          # same code as in checks-1
 S9_LOW_RESOLUTION = "S9_low_resolution"
 S9_LOW_CONFIDENCE = "S9_low_confidence"
 S9_DECIMALS = "S9_decimals"
@@ -25,6 +26,9 @@ S9_FLAG = "S9_flag"
 _MIN_SCORE = 0.8
 _FAR = 3                         # times above the upper or below the lower limit
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
+_N = r"\d+(?:[.,]\d+)?"
+_VALUE = re.compile(rf"[<>≤≥=]*[+-]?{_N}(?:[-–:/]{_N})?\+?")           # "4.2", "<0,6", "1:160", "0-2", "1+"
+_RANGE = re.compile(rf"\(?([+-]?{_N})[-–−]([+-]?{_N})\)?")
 _POWER = re.compile(r"x?10[°º\d]*/", re.I)                  # "10³/µL" read as "103/µL"
 _NO_SLASH = re.compile(r"[mµμunpfk]?(?:g|mol|iu|ui|u|eq|k)[dmcµμu]?l", re.I)        # "mg/dL" read as "mgdL"
 
@@ -38,6 +42,9 @@ def _float(number: str) -> float:
 
 
 def _limits(text: str | None) -> tuple[float | None, float | None]:
+    both = _RANGE.fullmatch((text or "").replace(" ", ""))
+    if both:
+        return _float(both[1]), _float(both[2])
     numbers = [_float(n) for n in _numbers(text)]
     if len(numbers) == 2:
         return numbers[0], numbers[1]
@@ -53,16 +60,22 @@ def field_words(doc: GeoDocument, row: CandidateRow) -> dict[str, list[tuple[str
     tokens = spans.tokens_of(doc, row.line_ids)
     words = [(t.line_id, w) for t, w in zip(tokens, (w for ln in doc.lines if ln.line_id in set(row.line_ids)
                                                      for w in ln.words), strict=True)]
-    runs = spans.assign(row.fields(), tokens) or {}
+    fields = row.fields()
+    runs = spans.assign(fields, tokens)
+    if runs is None:             # one field was rebuilt by the rules: place the others
+        rest = ({f: v for f, v in fields.items() if f != left} for left in ("analyte", "reference_range", "unit", "flag"))
+        runs = next((r for r in (spans.assign(some, tokens) for some in rest) if r), {})
     return {f: words[a:b] for f, (a, b) in runs.items()}
 
 
 def _row_signals(row: CandidateRow, doc: GeoDocument, prints_flags: bool) -> list[tuple[str, str]]:
     out = []
-    # A weak "<" or "-" in the range does not make the row doubtful; in the value it does.
-    words = [w for f, ws in field_words(doc, row).items() for _, w in ws
-             if f != "reference_range" or re.search(r"\w", w.text)] or \
-        [w for lid in row.line_ids for w in doc.line(lid).words]
+    # A weak dash in the range does not make the row doubtful.
+    placed = field_words(doc, row)
+    if all(f in placed for f, v in row.fields().items() if v):
+        words = [w for f, ws in placed.items() for _, w in ws if f != "reference_range" or w.text not in ("-", "–", "−")]
+    else:
+        words = [w for lid in row.line_ids for w in doc.line(lid).words]
     if min((w.score for w in words if w.score is not None), default=1.0) < _MIN_SCORE:
         out.append((S9_LOW_CONFIDENCE, "ocr_score"))
     unit = (row.unit or "").replace(" ", "")
@@ -78,6 +91,8 @@ def _row_signals(row: CandidateRow, doc: GeoDocument, prints_flags: bool) -> lis
         out.append((S9_UNIT, "percent"))
     if re.search(r"[↑↓⇑⇓▲▼]", row.value or ""):              # an arrow stuck to the number is a flag
         out.append((S9_FLAG, "stuck_to_value"))
+    elif re.search(r"\d", row.value or "") and not _VALUE.fullmatch(row.value.replace(" ", "")):
+        out.append((S4_VALUE_SHAPE, "scan"))                  # "9.4.2", "11,9H"
     values = _numbers(row.value)
     if len(values) != 1:
         return out
@@ -86,7 +101,9 @@ def _row_signals(row: CandidateRow, doc: GeoDocument, prints_flags: bool) -> lis
     if not re.search(r"[.,]", values[0]) and any(re.search(r"[.,]", n) for n in _numbers(row.reference_range)):
         out.append((S9_DECIMALS, "range_has_decimals"))
     value, (low, high) = _float(values[0]), _limits(row.reference_range)
-    if (high and value > _FAR * high) or (low and value < low / _FAR):
+    if re.match(r"[<>≤≥=\s]*-", row.value or ""):
+        value = -value
+    if (high and high > 0 and value > _FAR * high) or (low and low > 0 and value < low / _FAR):
         out.append((S9_FAR_FROM_RANGE, "times_limit"))
     if prints_flags and (low is not None or high is not None) and not re.search(r"[<>≤≥]", row.value or ""):
         outside = (low is not None and value < low) or (high is not None and value > high)

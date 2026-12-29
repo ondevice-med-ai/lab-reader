@@ -58,7 +58,8 @@ def run_document(pdf: Path, mode: str, prompt: str | None, refiner: Callable[[li
     if scanned:
         for row_id, signals in run_scan_checks(doc, rows, doc.pages).items():
             row_sig[row_id].extend(signals)
-        mode = "none"
+        if any(p.n_words for p in doc.pages):         # a page with only a drawing does not stop the reviewer
+            mode = "none"
     decision = decide(mode, rows, row_sig, extra, doc)
     t_checks = time.perf_counter()
 

@@ -11,6 +11,7 @@ so another engine can replace it without changing the rules. :mod:`lab_reader.oc
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -27,6 +28,8 @@ RENDER_DPI = 200                 # every scanned page is drawn at this resolutio
 LOW_RESOLUTION_DPI = 150         # below this, a lost decimal separator can go unnoticed
 _MIN_IMAGE_SHARE = 0.5           # an image covering this share of the page is the page itself
 _MIN_VISIBLE_CHARS = 200         # less printed text than this on such a page is a stamp or a footer
+_MIN_HIDDEN_CHARS = 50           # more invisible text than this over an image was added by a scanner
+_RESULT = re.compile(r"\d\s+(?:%|(?:10\S{0,3}/)?[^\W\d_]+/[^\W\d_]+)")          # "95 mg/dL", "4,2 10^3/uL"
 _TEXT_HEIGHT = 0.7               # OCR boxes are drawn wider than the text they hold
 _MAX_SKEW_DEG = 8
 _SKEW_SEARCH_DEG = 1.0        # around the angle of the text
@@ -104,8 +107,9 @@ def classify(page: pdfium.PdfPage, number: int) -> PageInfo:
                 drawn = True
                 if covered > 0 and x1 > x0 and y1 > y0:
                     px = obj.get_px_size()
-                    # An image turned with the page has its sides swapped: compare the areas, not the widths.
-                    resolutions.append((covered, 72 * math.sqrt(px[0] * px[1] / ((x1 - x0) * (y1 - y0)))))
+                    # The weaker side counts. An image turned with the page has its sides swapped: long goes with long.
+                    sides = zip(sorted(px), sorted((x1 - x0, y1 - y0)), strict=True)
+                    resolutions.append((covered, 72 * min(pixels / points for pixels, points in sides)))
                 if covered >= _MIN_IMAGE_SHARE:
                     hidden, visible = hidden + visible, 0
             elif obj.type == pdfium_c.FPDF_PAGEOBJ_TEXT:
@@ -117,17 +121,20 @@ def classify(page: pdfium.PdfPage, number: int) -> PageInfo:
             else:
                 drawn = True
         readable = text.count_chars() > 0
+        # A few results printed over a letterhead image are native text.
+        results = not hidden and 0 < visible < _MIN_VISIBLE_CHARS and len(_RESULT.findall(text.get_text_range())) >= 2
     finally:
         text.close()
-    scanned = (share >= _MIN_IMAGE_SHARE and visible < _MIN_VISIBLE_CHARS) or (drawn and not visible and
-                                                                             (hidden > 0 or not readable))
-    if not scanned or width <= 0 or height <= 0:
+    scanned = ((share >= _MIN_IMAGE_SHARE and (visible < _MIN_VISIBLE_CHARS or hidden >= _MIN_HIDDEN_CHARS))
+               or (share > 0 and visible < _MIN_VISIBLE_CHARS and hidden >= _MIN_HIDDEN_CHARS)
+               or (drawn and not visible and (hidden > 0 or not readable)))
+    if not scanned or results or width <= 0 or height <= 0:
         return PageInfo(number, "native")
     # Scanners may store a coarse background and a sharp layer with the text: the sharpest large image counts.
     large = [dpi for covered, dpi in resolutions if covered >= 0.3] or [dpi for _, dpi in resolutions]
-    dpi = round(max(large)) if large else None
-    return PageInfo(number, "ocr", dpi=dpi, hidden_text=hidden + visible > 0,
-                    low_resolution=dpi is not None and dpi < LOW_RESOLUTION_DPI)
+    dpi = max(large) if large else None
+    return PageInfo(number, "ocr", dpi=dpi and round(dpi), hidden_text=hidden + visible > 0,
+                    low_resolution=dpi is not None and dpi < LOW_RESOLUTION_DPI - 0.5)
 
 
 # --------------------------------------------------------------------------- turned and tilted pages
@@ -181,9 +188,11 @@ def _is_turned(pieces: list[OcrPiece]) -> bool:
 def _read_upright(image: Image.Image, ocr: Ocr) -> tuple[list[OcrPiece], int]:
     """OCR of the page, turned when the text is sideways or upside down. The extra passes run only when needed."""
     pieces = ocr(image)
-    if _is_turned(pieces):
+    if not pieces:
+        turns = (90, 270, 180)
+    elif _is_turned(pieces):
         turns = (90, 270)
-    elif pieces and _mean_score(pieces) < _UPRIGHT_SCORE:
+    elif _mean_score(pieces) < _UPRIGHT_SCORE:
         turns = (180,)
     else:
         return pieces, 0
@@ -216,13 +225,15 @@ def scan_page(page: pdfium.PdfPage, info: PageInfo, ocr: Ocr) -> ScanPage:
         to_page = bitmap.get_posconv(page).to_page
         pieces, info.turned = _read_upright(image, ocr)
         page_height = page.get_height()
-        upright_width = image.height if info.turned in (90, 270) else image.width
+        upright_width, upright_height = image.size if info.turned in (0, 180) else image.size[::-1]
         centres = [(sum(x for x, _ in p.quad) / 4 / scale, sum(y for _, y in p.quad) / 4 / scale) for p in pieces]
         info.skew = round(skew_degrees(centres, baseline_degrees(pieces)), 2)
         cos, sin = math.cos(math.radians(info.skew)), math.sin(math.radians(info.skew))
 
         def straight(x: float, y: float) -> tuple[float, float]:
-            return (x * cos + y * sin) / scale, (y * cos - x * sin) / scale
+            dx, dy = x - upright_width / 2, y - upright_height / 2             # around the centre: nothing leaves the page
+            return ((upright_width / 2 + dx * cos + dy * sin) / scale,
+                    (upright_height / 2 + dy * cos - dx * sin) / scale)
 
         def printed(quad: Quad) -> tuple[float, float, float, float]:
             points = [to_page(*map(round, _unturn(x, y, info.turned, image.width, image.height))) for x, y in quad]

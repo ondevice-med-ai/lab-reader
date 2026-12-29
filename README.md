@@ -34,19 +34,21 @@ To add a reviewer, use the mode `"on_demand"`, the text from `review_prompt()` a
 ### Scanned pages
 
 ```python
+from pathlib import Path
+
 from lab_reader import create_ocr, run_document
 
 ocr = create_ocr()  # load it once
 output, trace, timings = run_document(Path("scan.pdf"), "none", None, None, row_provenance=True, ocr=ocr)
 ```
 
-- Each page is judged on its own, so a PDF can mix native and scanned pages. Native pages never go through the OCR.
+- Each page is judged on its own, so a PDF can mix native and scanned pages. A page counts as scanned when an image covers it and it prints little text of its own. A native page under a full-page image, such as a watermark, can also be read by OCR; its rows then get the checks for scans.
 - Text that a scanner added behind the image is not used, and `trace["scan"]["pages"]` says so.
-- Turned and tilted pages are straightened. Below 150 dpi every row is marked for a check.
-- `trace["scan"]["fields"]` gives, for each field, the text read by the OCR, its score and its place on the page.
+- Pages turned by 90 or 180 degrees, or tilted by up to 8, are straightened. Below about 150 dpi every row is marked for a check.
+- `trace["scan"]["fields"]` gives, for each field, the text read by the OCR, its score and its place on the page, in PDF points from the top left. A field that the rules rebuilt from several places can be missing.
 - A document with scanned pages is not sent to the reviewer, which sees only text.
 
-`ocr` can be any function that receives a page image and returns a list of `OcrPiece`, so another engine can be used on another device without changing the rules. The one included is [RapidOCR](https://github.com/RapidAI/RapidOCR) with the PP-OCRv6 small models. It runs on the processor and downloads nothing.
+`ocr` can be any function that receives a page image and returns a list of `OcrPiece`, so another engine can be used on another device without changing the rules (it still needs `pillow`). The one included is [RapidOCR](https://github.com/RapidAI/RapidOCR) with the PP-OCRv6 small models. It runs on the processor and downloads nothing.
 
 ## Install
 
