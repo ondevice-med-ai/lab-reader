@@ -6,12 +6,14 @@ import math
 import pypdfium2 as pdfium
 import pypdfium2.raw as c
 import pytest
-from PIL import Image, ImageDraw
 
 import lab_reader
 from lab_reader import OcrPiece, OcrWord
 from lab_reader.geo.scan import baseline_degrees, classify, skew_degrees
 from lab_reader.hybrid.scan_checks import run_scan_checks
+
+pytest.importorskip("PIL", reason="needs the optional extra 'scan'")
+from PIL import Image, ImageDraw, ImageFont  # noqa: E402
 
 SIZE = (1654, 2339)              # A4 at 200 dpi
 X = (100, 600, 850, 1150)
@@ -217,3 +219,11 @@ def test_a_column_is_not_moved_to_the_next_row():
     around = baseline_degrees(names)
     assert around == pytest.approx(1, abs=0.01)
     assert skew_degrees(centres, around) == pytest.approx(1, abs=0.2)
+
+
+@pytest.mark.skipif(not lab_reader.ocr_available(), reason="needs the optional extra 'scan'")
+def test_the_real_ocr_reads_a_printed_line():
+    image = Image.new("RGB", (900, 200), "white")
+    ImageDraw.Draw(image).text((40, 70), "Glucose 95 mg/dL", fill="black", font=ImageFont.load_default(48))
+    words = [w.text for piece in lab_reader.create_ocr()(image) for w in piece.words]
+    assert "".join(words).replace(" ", "") == "Glucose95mg/dL"

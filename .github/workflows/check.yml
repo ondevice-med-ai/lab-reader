@@ -21,3 +21,6 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install . pytest
       - run: python -m pytest tests
+      # Again with the optional OCR
+      - run: python -m pip install ".[scan]"
+      - run: python -m pytest tests
