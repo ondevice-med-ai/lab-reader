@@ -67,7 +67,7 @@ pip install "lab-reader[scan] @ git+https://github.com/ondevice-med-ai/lab-reade
 - Scans must be PDFs. Photos are not read. Scanned pages were tested only with simulated scans of synthetic reports.
 - An OCR error can still go unmarked. Ask a person to confirm the values read from a scan.
 - Tested on synthetic reports, mostly in English and in four layouts. Expect more errors on others.
-- Short sentences and page headers can still be returned as rows, marked for a check.
+- Short sentences and page headers can still be returned as rows, usually marked for a check, but not always.
 - It is research software, not a medical device. A person must check the result.
 
 ## Evidence
@@ -76,9 +76,35 @@ The method was measured in [EXP-001](https://github.com/ondevice-med-ai/bench-la
 
 Version 0.2 sets sentences aside with one rule: in a table the value is separated from the name by a gap, in a sentence it is not. On the two LabSynth sets, false rows fell from 226 to 64 (64 reports) and from 129 to 25 (32 reports), and no result was lost. The rule was written while looking at the first set.
 
+## Known reading failures
+
+These counts are an internal measurement from 179 synthetic reports in three sets, not published in full, read with version 0.3.0. Many rows repeat the same defect; they are not an estimate for real reports. The most serious are KF10, because results are lost, KF01, because some of its rows are not marked for a check, and KF07, because `Not detected` becomes the value `Not`.
+
+| ID | What goes wrong | Rows |
+| --- | --- | ---: |
+| KF01 | A date line becomes a result: `Collected – 2024-06-03 – 09:14 – X827451` | 166 |
+| KF02 | A person line becomes a result: `Patient – VALE, – Mira` | 73 |
+| KF03 | A letterhead or a page footer becomes a result: `Willow Medical Services – 7 Linden Road` | 73 |
+| KF04 | A short note becomes a result: `Result confirmed by repeat analysis.` | 30 |
+| KF05 | A flag hides a range on the next line: `L` and `150 - 450` | 45 |
+| KF06 | An unknown previous-value heading puts `138` into the range `135 - 145` | 22 |
+| KF07 | A two-word value is split: `Not detected` | 12 |
+| KF08 | A two-word flag is split: `Critical Low` | 6 |
+| KF09 | A flag column before the unit puts `fL` in the range `80 - 98` | 6 |
+| KF10 | Three or more names print a number in the same position, such as `Vitamin B 12`: 12 can become the value, and other results of the page can be lost | found later |
+
+Seven other rows were correct but marked for a check.
+
+[`tests/test_known_failures.py`](tests/test_known_failures.py) has, for each cause, invented pages that fail today and similar ones that must stay right. To fix one:
+
+1. Clone the repository and open its folder. With Python 3.12 or later, run `python -m pip install -e . pytest`. The scan tests also need `python -m pip install -e ".[scan]"`.
+2. Run one cause, for example `python -m pytest tests -k KF05`. A known failure is reported as `xfailed`.
+3. Change a general rule, never one for a single layout. When a rule leaves out a line because it is not a result, it must list it in `trace["set_aside"]`. Table headings and ranges printed on their own line are handled separately.
+4. When the page is read correctly, its test fails and says so. Move the page from `FAILS_TODAY` to `MUST_STAY_RIGHT` and run all the tests.
+
 ## Contribute
 
-- **Found a report that is read badly?** Open an issue with a synthetic example that shows the same problem, or describe the layout in words. Never attach or copy a real report.
+- **Found a reading problem?** Use the [issue form](https://github.com/ondevice-med-ai/lab-reader/issues/new?template=reading-problem.yml). Never attach or copy a real report. See [known reading failures](#known-reading-failures) to help fix one.
 - **With code:** open an issue first for a large change. Add a test that fails without your change, then run `python -m pytest tests`. Coding agents start from [AGENTS.md](AGENTS.md).
 - **To compare another method or model:** go to [`bench-lab-reports`](https://github.com/ondevice-med-ai/bench-lab-reports#contribute).
 
