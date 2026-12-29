@@ -124,6 +124,8 @@ def check_row(row: CandidateRow, doc: GeoDocument) -> list[Signal]:
         add(S4_VALUE_SHAPE, "value_is_text")
     elif vocab.qualitative_split(value, unit or rng):
         add(S4_VALUE_SHAPE, "qualitative_phrase_split")
+    if "column_doubt" in row.mapping_notes:   # another column of numbers gives another reading
+        add(S4_VALUE_SHAPE, "column_doubt")
     # S5: printed tokens not accounted for
     left = unconsumed_tokens(row, doc)
     if left is None:

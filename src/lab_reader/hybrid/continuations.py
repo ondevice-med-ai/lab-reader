@@ -51,7 +51,8 @@ def _match(doc, anchor, line, next_anchor, row, structural, historical, index):
 
     repaired = replace(row, reference_range=line.text, line_ids=[*row.line_ids, line.line_id],
                        mapping_notes=[*row.mapping_notes, POLICY_ID])
-    if check_row(repaired, doc):
+    # A doubt about the column stays on the row, but says nothing against the range below it.
+    if any(s.detail != "column_doubt" for s in check_row(repaired, doc)):
         return None
     return _Continuation(index, row, repaired, line, height, gap)
 

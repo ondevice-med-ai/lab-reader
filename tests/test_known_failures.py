@@ -120,6 +120,14 @@ VITAMINS = [
     ("Vitamin B 6", "9", "ug/L", "5 - 50", None),
     ("Vitamin B 1", "60", "ug/L", "40 - 80", None),
 ]
+VITAMINS_TODAY = [
+    ("Vitamin", "12", "ng/L", "410 200 - 900", None),
+    ("Vitamin", "6", "ug/L", "9 5 - 50", None),
+    ("Vitamin", "1", "ug/L", "60 40 - 80", None),
+]
+WORD_RESULT = ("Vitamin B 12", "low", None, None, None)
+VITAMIN_B2 = ("Vitamin B 2", "8", "ug/L", "3 - 9", None)
+VITAMINS_WITH_WORD_RESULT = [WORD_RESULT, *VITAMINS[1:], VITAMIN_B2, *GOOD]
 
 
 FAILS_TODAY = {
@@ -182,12 +190,12 @@ FAILS_TODAY = {
         page(flag_first(*FLAGGED, CELL_VOLUME), [*FLAGGED, CELL_VOLUME],
              [*FLAGGED, ("Mean cell volume", "87", None, "fL 80 - 98", None)]),
     ],
-    # The number in the name is taken as the result, and the other results of the page are lost.
+    # No ordinary name confirms the later column, or one numbered name has a result in words.
     "KF10": [
-        page([HEADER, *map(cells, [*VITAMINS, *GOOD])], [*VITAMINS, *GOOD],
-             [("Vitamin", "12", "ng/L", "410 200 - 900", None),
-              ("Vitamin", "6", "ug/L", "9 5 - 50", None),
-              ("Vitamin", "1", "ug/L", "60 40 - 80", None)]),
+        page([HEADER, *map(cells, VITAMINS)], VITAMINS, VITAMINS_TODAY),
+        page([HEADER, *map(cells, VITAMINS_WITH_WORD_RESULT)], VITAMINS_WITH_WORD_RESULT,
+             [("Vitamin", "12", None, "low", None), *VITAMINS_TODAY[1:],
+              ("Vitamin", "2", "ug/L", "8 3 - 9", None)]),
     ],
 }
 
@@ -245,8 +253,9 @@ MUST_STAY_RIGHT = {
         page(flag_first(*FLAGGED), FLAGGED),
         page([HEADER, *map(cells, VOLUMES)], VOLUMES),
     ],
-    # Two such names, and a narrow table where the results stand close to the names.
+    # Ordinary names confirm the value column. Narrow tables must also keep their results.
     "KF10": [
+        page([HEADER, *map(cells, [*VITAMINS, *GOOD])], [*VITAMINS, *GOOD]),
         page([HEADER, *map(cells, [*VITAMINS[:2], *GOOD])], [*VITAMINS[:2], *GOOD]),
         page([cells(row, (40, 110, 160, 230, 320)) for row in (("Test", "Result", "Unit", "Reference", None), *GOOD)],
              GOOD),

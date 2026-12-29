@@ -110,6 +110,8 @@ def map_document(doc: GeoDocument) -> list[CandidateRow]:
         if not row.emitted:
             continue
         fields, notes = map_row(row.analyte, row.value, row.unit, row.reference_range)
+        if row.extra.get("column_doubt"):
+            notes = [*notes, "column_doubt"]
         out.append(CandidateRow(row_id=row.row_id, panel=panel, comment=None, line_ids=list(row.line_ids),
                                 mapping_notes=notes, ignored_tokens=list(row.extra.get("historical") or []),
                                 **fields))

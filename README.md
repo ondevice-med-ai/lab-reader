@@ -14,6 +14,8 @@ It is part of [OnDevice Med AI](https://github.com/ondevice-med-ai). The app ins
 6. Optionally asks a local model to review the doubtful rows. A correction is accepted only if its words are printed in the report.
 7. Returns the rows, where each one was printed, and which ones a person should check.
 
+When a name ends with a number, the reader may have to choose between two columns. An existing result that changes with the choice is marked for a check. A result found only with the new column gets the usual checks.
+
 The package contains no model and does not start one. The program that uses it passes a function that calls the model, so changing the model does not change the reader.
 
 ## Use it
@@ -53,13 +55,13 @@ output, trace, timings = run_document(Path("scan.pdf"), "none", None, None, row_
 ## Install
 
 ```sh
-pip install "lab-reader @ git+https://github.com/ondevice-med-ai/lab-reader@v0.3.0"
+pip install "lab-reader @ git+https://github.com/ondevice-med-ai/lab-reader@v0.4.0"
 ```
 
 To read scanned pages, add the OCR (about 250 MB):
 
 ```sh
-pip install "lab-reader[scan] @ git+https://github.com/ondevice-med-ai/lab-reader@v0.3.0"
+pip install "lab-reader[scan] @ git+https://github.com/ondevice-med-ai/lab-reader@v0.4.0"
 ```
 
 ## Limits
@@ -78,7 +80,7 @@ Version 0.2 sets sentences aside with one rule: in a table the value is separate
 
 ## Known reading failures
 
-These counts are an internal measurement from 179 synthetic reports in three sets, not published in full, read with version 0.3.0. Many rows repeat the same defect; they are not an estimate for real reports. The most serious are KF10, because results are lost, KF01, because some of its rows are not marked for a check, and KF07, because `Not detected` becomes the value `Not`.
+These counts are an internal measurement from 179 synthetic reports in three sets, not published in full, read with version 0.3.0. Many rows repeat the same defect; they are not an estimate for real reports. The most serious are KF10, which can still lose results when every name on the page ends with a number or one of those names has a result in words, KF01, because some of its rows are not marked for a check, and KF07, because `Not detected` becomes the value `Not`.
 
 | ID | What goes wrong | Rows |
 | --- | --- | ---: |
@@ -91,7 +93,7 @@ These counts are an internal measurement from 179 synthetic reports in three set
 | KF07 | A two-word value is split: `Not detected` | 12 |
 | KF08 | A two-word flag is split: `Critical Low` | 6 |
 | KF09 | A flag column before the unit puts `fL` in the range `80 - 98` | 6 |
-| KF10 | Three or more names print a number in the same position, such as `Vitamin B 12`: 12 can become the value, and other results of the page can be lost | found later |
+| KF10 | Three or more names end with aligned numbers, as in `Vitamin B 12`. The reader can take those numbers as results if every name ends with a number or one of the numbered names has a result in words. | found later |
 
 Seven other rows were correct but marked for a check.
 

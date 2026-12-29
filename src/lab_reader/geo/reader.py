@@ -17,7 +17,7 @@ No model, ground truth or clinical catalogue is used.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pypdfium2 as pdfium
@@ -26,7 +26,7 @@ from . import lexicon
 from .scan import SCAN_ID, Ocr, PageInfo, classify, scan_page
 from .types import READER_ID, GeoDocument, GeoLine, GeoRow, GeoWord
 
-READER_VERSION = "1.4.0"   # 1.4.0: scanned pages can be read with an OCR; native pages are read as in 1.3.0
+READER_VERSION = "1.5.0"   # 1.5.0: check for results after aligned numbers at the ends of names
 
 _DEFAULT_Y_TOLERANCE = 5
 _REF_PAGE_WIDTH = 595.0          # A4 portrait, points: reference for the scaled constants below
@@ -88,6 +88,7 @@ class _Parsed:
     range: str | None = None
     confidence: float | None = None
     uncertain: bool = False
+    doubt: bool = False                      # the first column of numbers gives another reading
     historical: list[dict] | None = None     # {"text", "x0"} of the words under a historical column
 
 
@@ -314,8 +315,53 @@ def _split_historical(words: list[_Word], bands: list[tuple[float, float]]) -> t
 
 # --------------------------------------------------------------------------- layer 2: columns
 
+def _apart(left: _Word, right: _Word) -> bool:
+    """More than a normal space between two words of a line."""
+    return right.x0 - left.x1 > _WORD_GAP_FACTOR * max(left.y1 - left.y0, right.y1 - right.y0)
+
+
+def _result_cell(words: list[_Word]) -> int | None:
+    """Index of the number printed where a result is expected: the first word after the name that stands apart from
+    the word before it. A number one space after the name ("Vitamin B 12") does not stand apart. None when something
+    else is there: a unit, a word or a range."""
+    name = next((i for i, w in enumerate(words) if _has_alpha(w.text)), len(words))
+    i = next((i for i in range(name + 1, len(words)) if _apart(words[i - 1], words[i])), len(words))
+    while i < len(words) and (_is_flag(words[i].text) or words[i].text.strip() in _COMPARATORS):
+        i += 1
+    if i >= len(words) or not _is_value_candidate(words[i].text):
+        return None
+    is_range = (i + 1 < len(words) and words[i + 1].text.strip() in _DASH_CHARS
+                and not _apart(words[i], words[i + 1]))
+    return None if is_range else i
+
+
+def _next_column(rows: list[list[_Word]], col: tuple[float, float], hist_width: float, bin_size: int, min_count: int,
+                 tolerance: float) -> tuple[tuple[float, float], int, bool] | None:
+    """The column after ``col`` that may hold the results, when the numbers in ``col`` may be the ends of the names:
+    its limits, its count, and whether the page confirms it. Every row with a number in ``col`` must have its result
+    there. The page confirms it when a row without such a number has a plain number there too ("< 5" may be a range)."""
+    numbered = {i for i, row in enumerate(rows)
+                if any(_is_value_candidate(w.text) and col[0] <= w.x0 <= col[1] for w in row)}
+    cells = {i: k for i, row in enumerate(rows) if (k := _result_cell(row)) is not None and row[k].x0 > col[1]}
+    if not numbered or not numbered <= cells.keys():
+        return None
+    xs = [rows[i][k].x0 for i, k in cells.items()]
+    hist = _histogram(xs, col[1], bin_size, int((hist_width - col[1]) / bin_size) + 1)
+    peak = next((i for i, c in enumerate(hist) if c >= min_count), None)
+    if peak is None:
+        return None
+    lo, hi = _expand(hist, peak)
+    x_min, x_max = col[1] + lo * bin_size - tolerance, col[1] + (hi + 1) * bin_size + tolerance
+    there = {i for i, k in cells.items() if x_min <= rows[i][k].x0 <= x_max}
+    if not numbered <= there:
+        return None
+    plain = any(_is_numeric(rows[i][cells[i]].text) and rows[i][cells[i] - 1].text.strip() not in _COMPARATORS
+                for i in there - numbered)
+    return (x_min, x_max), hist[peak], plain
+
+
 def _detect_columns(rows: list[list[_Word]], geo: _Geometry, bin_size: int = 20, min_count: int = 3,
-                    tolerance: float = 15.0, bands: list[_Band] | None = None) -> _Layout | None:
+                    tolerance: float = 15.0, bands: list[_Band] | None = None, move: bool = False) -> _Layout | None:
     if bands:
         rows = [_split_historical(r, _bands_for(bands, min(w.y0 for w in r)))[0] if r else r for r in rows]
     n_bins = int(geo.hist_width / bin_size) + 1
@@ -351,6 +397,12 @@ def _detect_columns(rows: list[list[_Word]], geo: _Geometry, bin_size: int = 20,
         return None
     value_conf = hist_val[start_bin]
 
+    # Numbers that end the names can line up like results. Move to the next column only when the page confirms it.
+    # When nothing tells which column is right, keep the first, but do not count the page as reliable.
+    if move and (found := _next_column(rows, value_col, geo.hist_width, bin_size, min_count, tolerance)) is not None:
+        column, count, confirmed = found
+        value_col, value_conf = (column, count) if confirmed else (value_col, 0)
+
     unit_xs: list[float] = []
     v_min, v_max = value_col
     for row in rows:
@@ -378,9 +430,9 @@ def _detect_columns(rows: list[list[_Word]], geo: _Geometry, bin_size: int = 20,
 
 
 def _resolve_layout(rows: list[list[_Word]], geo: _Geometry, prior: tuple[float, float] | None,
-                    seen: list[tuple[float, float]], bands: list[_Band] | None = None
+                    seen: list[tuple[float, float]], bands: list[_Band] | None = None, move: bool = False
                     ) -> tuple[_Layout | None, float]:
-    layout = _detect_columns(rows, geo, bands=bands)
+    layout = _detect_columns(rows, geo, bands=bands, move=move)
     low = layout is None or layout.value_col.confidence < _CONFIDENCE_THRESHOLD
     if low and prior is not None:
         pl = _Layout(value_col=_Column(prior[0], prior[1], 0), low_confidence=True, used_prior=True)
@@ -582,9 +634,46 @@ def read_pdf(path: Path, y_tolerance: int = _DEFAULT_Y_TOLERANCE, ocr: Ocr | Non
     return result
 
 
+def _parse_pages(pages: list[tuple[_Geometry, list[list[_Word]]]], page_bands: list[list[_Band]], scanned: list[bool],
+                 move: bool) -> tuple[list[list[_Parsed]], list[dict], tuple[float, float] | None]:
+    """The rows of every page, the columns used, and the value column learned from the reliable pages."""
+    reliable: list[tuple[bool, tuple[float, float]]] = []
+    for (geo, rows), bands, scan in zip(pages, page_bands, scanned, strict=True):
+        lay = _detect_columns(rows, geo, bands=bands, move=move)
+        if lay is not None and lay.value_col.confidence >= _CONFIDENCE_THRESHOLD:
+            reliable.append((scan, (lay.value_col.x_min, lay.value_col.x_max)))
+
+    def prior_for(scan: bool) -> tuple[float, float] | None:
+        known = [col for from_scan, col in reliable if scan or not from_scan]
+        return _median_col(known) if known else None
+
+    seen: dict[bool, list[tuple[float, float]]] = {False: [], True: []}
+    layouts: list[dict] = []
+    page_rows: list[list[_Parsed]] = []
+    for pno, ((geo, rows), bands, scan) in enumerate(zip(pages, page_bands, scanned, strict=True), start=1):
+        layout, extra = _resolve_layout(rows, geo, prior_for(scan), seen[scan], bands, move)
+        layouts.append({"page": pno, "value_col": [layout.value_col.x_min, layout.value_col.x_max] if layout else None,
+                        "analyte_col": [layout.analyte_col.x_min, layout.analyte_col.x_max]
+                        if layout and layout.analyte_col else None,
+                        "unit_col": [layout.unit_col.x_min, layout.unit_col.x_max]
+                        if layout and layout.unit_col else None,
+                        "low_confidence": bool(layout and layout.low_confidence),
+                        "used_prior": bool(layout and layout.used_prior),
+                        "historical_bands": [[round(lo, 1), round(hi, 1)] for _, lo, hi in bands if lo <= hi]})
+        parsed = [_infer_row(row, layout, extra, _bands_for(bands, min(w.y0 for w in row)) if row else [])
+                  for row in rows]
+        _retitle(rows, parsed, layout, geo)
+        page_rows.append(parsed)
+    return page_rows, layouts, prior_for(any(scanned))
+
+
 def _read_pages(pages: list[tuple[_Geometry, list[list[_Word]]]], scanned: list[bool]) -> GeoDocument:
     """Columns and rows from the text lines of every page. Scanned pages learn from the native ones, never the
-    opposite: a native page is read as if the scanned pages were not there."""
+    opposite: a native page is read as if the scanned pages were not there.
+
+    The pages are read twice: with the first column of numbers, and moving away from the numbers that end the names.
+    The second reading is used, but a row that the two read differently, or under another section title, is marked,
+    and a row found only by the first is kept and marked: a move never changes or loses a result in silence."""
     page_bands: list[list[_Band]] = []
     tables: dict[bool, tuple[list[_Band], float | None]] = {}      # last table and page width, by kind of page
     for (geo, rows), scan in zip(pages, scanned, strict=True):
@@ -601,34 +690,23 @@ def _read_pages(pages: list[tuple[_Geometry, list[list[_Word]]]], scanned: list[
             inherited = []
         tables[scan] = (inherited, geo.width)
 
-    reliable: list[tuple[bool, tuple[float, float]]] = []
-    for (geo, rows), bands, scan in zip(pages, page_bands, scanned, strict=True):
-        lay = _detect_columns(rows, geo, bands=bands)
-        if lay is not None and lay.value_col.confidence >= _CONFIDENCE_THRESHOLD:
-            reliable.append((scan, (lay.value_col.x_min, lay.value_col.x_max)))
-
-    def prior_for(scan: bool) -> tuple[float, float] | None:
-        known = [col for from_scan, col in reliable if scan or not from_scan]
-        return _median_col(known) if known else None
+    first, _, _ = _parse_pages(pages, page_bands, scanned, move=False)
+    page_rows, layouts, prior = _parse_pages(pages, page_bands, scanned, move=True)
+    panels: list[str | None] = [None, None]        # the section title above the row, in each reading
+    for before, after in zip(first, page_rows, strict=True):
+        for i, a in enumerate(before):
+            if a.row_type == "analyte" and after[i].row_type != "analyte":
+                after[i] = replace(a, doubt=True)
+            b = after[i]
+            panels = [p.analyte if p.row_type == "section_title" and p.analyte else panel
+                      for p, panel in zip((a, b), panels, strict=True)]
+            if a.row_type == "analyte" and (panels[0], a.analyte, a.value, a.unit, a.range) \
+                    != (panels[1], b.analyte, b.value, b.unit, b.range):
+                b.doubt = True
 
     lines: list[GeoLine] = []
     out_rows: list[GeoRow] = []
-    seen: dict[bool, list[tuple[float, float]]] = {False: [], True: []}
-    layouts = []
-    for pno, ((geo, rows), scan) in enumerate(zip(pages, scanned, strict=True), start=1):
-        bands = page_bands[pno - 1]
-        layout, extra = _resolve_layout(rows, geo, prior_for(scan), seen[scan], bands)
-        layouts.append({"page": pno, "value_col": [layout.value_col.x_min, layout.value_col.x_max] if layout else None,
-                        "analyte_col": [layout.analyte_col.x_min, layout.analyte_col.x_max]
-                        if layout and layout.analyte_col else None,
-                        "unit_col": [layout.unit_col.x_min, layout.unit_col.x_max]
-                        if layout and layout.unit_col else None,
-                        "low_confidence": bool(layout and layout.low_confidence),
-                        "used_prior": bool(layout and layout.used_prior),
-                        "historical_bands": [[round(lo, 1), round(hi, 1)] for _, lo, hi in bands if lo <= hi]})
-        parsed = [_infer_row(row, layout, extra, _bands_for(bands, min(w.y0 for w in row)) if row else [])
-                  for row in rows]
-        _retitle(rows, parsed, layout, geo)
+    for pno, ((_, rows), parsed) in enumerate(zip(pages, page_rows, strict=True), start=1):
         for li, row in enumerate(rows):
             line_id = f"p{pno}-l{li}"
             gw = [GeoWord(w.text, w.x0, w.y0, w.x1, w.y1, w.box, w.score) for w in row]
@@ -638,8 +716,8 @@ def _read_pages(pages: list[tuple[_Geometry, list[list[_Word]]]], scanned: list[
             out_rows.append(GeoRow(row_id=f"r{len(out_rows) + 1}", row_type=p.row_type, analyte=p.analyte,
                                    value=p.value, unit=p.unit, reference_range=p.range, confidence=p.confidence,
                                    uncertain=p.uncertain, line_ids=[line_id], emitted=p.row_type == "analyte",
-                                   extra={"historical": p.historical} if p.historical else {}))
-    prior = prior_for(any(scanned))
+                                   extra=({"historical": p.historical} if p.historical else {})
+                                   | ({"column_doubt": True} if p.doubt else {})))
     return GeoDocument(reader_id=READER_ID, reader_version=READER_VERSION, n_pages=len(pages), lines=lines,
                        rows=out_rows, has_text_layer=any(rows for _, rows in pages),
                        diagnostics={"layouts": layouts, "value_prior": list(prior) if prior else None})
