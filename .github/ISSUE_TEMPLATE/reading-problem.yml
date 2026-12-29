@@ -1,0 +1,57 @@
+name: Reading problem
+description: Report a reading problem with an invented example
+labels: [needs-reproduction]
+body:
+  - type: markdown
+    attributes:
+      value: This issue is public. Never copy, attach or retype a real report, not even an anonymised one. This includes the title, screenshots and program output. Invent names and numbers.
+  - type: dropdown
+    id: problem
+    attributes:
+      label: What goes wrong?
+      options:
+        - A result is missing
+        - A wrong value was not marked for a check
+        - A line became a result
+        - A value or range is wrong
+        - A correct result was marked for a check
+        - Something else
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: Kind of file
+      options: [PDF with text, Scanned PDF, Both, Not sure]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+    validations:
+      required: true
+  - type: input
+    id: language
+    attributes:
+      label: Language (optional)
+  - type: textarea
+    id: example
+    attributes:
+      label: Invented example
+      description: Invent every name and number. For example, Marker | 12 | mg/L | 5 - 15
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy
+      options:
+        - label: The title, screenshots, program output and example are invented and contain no real report or personal data.
+          required: true
